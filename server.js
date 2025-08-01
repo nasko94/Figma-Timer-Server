@@ -9,32 +9,32 @@ const upload = multer({ storage: multer.memoryStorage() });
 const requestIp = require('request-ip');
 
 app.use(requestIp.mw());
+
 app.set('trust proxy', true);
 
 app.use(cors({
-  origin: '*',
+  origin: '*',  // This allows all origins
   credentials: true
 }));
 
-// If you expect big files, optionally bump Express JSON/body limits
-app.use(express.json({ limit: '10mb' })); // tweak as needed
+app.use(express.json());  // To parse JSON bodies
 
-// Basic health check
+// Add this new route for testing
 app.get('/test', (req, res) => {
-  res.json({ message: 'Server is running correctly!' });
+    res.json({ message: 'Server is running correctly!' });
 });
 
 app.post('/create-gif', upload.array('files[]'), async (req, res) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET,PUT,POST,DELETE');
   res.header('Access-Control-Allow-Headers', 'Content-Type');
-
-  const clientIP = req.clientIp || req.ip;
-  console.log(`Received ${req.files?.length || 0} images from IP: ${clientIP}`);
+  
+  const clientIP = req.clientIp;
+  console.log(`Received ${req.files.length} images from IP: ${clientIP}`);
 
   try {
     const form = new FormData();
-    (req.files || []).forEach((file) => {
+    req.files.forEach((file, index) => {
       form.append('files[]', file.buffer, file.originalname);
     });
     form.append('upload', '1');
@@ -42,29 +42,31 @@ app.post('/create-gif', upload.array('files[]'), async (req, res) => {
     const uploadResponse = await axios.post('https://ezgif.com/maker', form, {
       headers: {
         ...form.getHeaders(),
-        referer: 'https://ezgif.com/maker',
-        origin: 'https://ezgif.com',
-        'user-agent': 'Mozilla/5.0'
-      },
-      // Allow large form submissions
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
-      timeout: 60000
+        'referer': 'https://ezgif.com/maker',
+        'origin': 'https://ezgif.com',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+      }
     });
 
+    // Process the response and create the GIF
     const $ = cheerio.load(uploadResponse.data);
     let nextFormAction = $('form').attr('action');
-    if (!nextFormAction) throw new Error('Failed to find the next form action URL.');
+
+    if (!nextFormAction) {
+      throw new Error('Failed to find the next form action URL.');
+    }
+
     if (nextFormAction.includes('https://ezgif.com')) {
       nextFormAction = nextFormAction.replace('https://ezgif.com', '');
     }
+
     const fullNextFormAction = `https://ezgif.com${nextFormAction.startsWith('/') ? nextFormAction : '/' + nextFormAction}`;
 
     const fileInputs = $('input[name="files[]"]');
     const fileNames = fileInputs.map((_, el) => $(el).val()).get();
 
     const delayInputs = $('input[name="delays[]"]');
-    const delays = delayInputs.map(() => req.body.delayTime || '100').get();
+    const delays = delayInputs.map(() => req.body.delayTime || '100').get(); // Using delayTime from request body or default to 100ms
 
     const gifCreateForm = new FormData();
     gifCreateForm.append('ajax', 'true');
@@ -84,48 +86,67 @@ app.post('/create-gif', upload.array('files[]'), async (req, res) => {
 
     if (req.body.crossfadeFrames === 'true') {
       gifCreateForm.append('fader', 'on');
-      if (req.body.faderSkipLast === 'true') gifCreateForm.append('fader-skip-last', 'on');
-    }
-    if (req.body.globalColorMap === 'true') gifCreateForm.append('global_colormap', 'on');
-    if (req.body.frameStack === 'true') {
-      gifCreateForm.append('nostack', 'on');
-      if (req.body.keepFirst === 'true') gifCreateForm.append('keep-first', 'on');
-      if (req.body.skipFirst === 'true') gifCreateForm.append('skip-first', 'on');
+      if (req.body.faderSkipLast === 'true') {
+        gifCreateForm.append('fader-skip-last', 'on');
+      }
     }
 
-    const gifCreateResponse = await axios.post(`${fullNextFormAction}?ajax=true`, gifCreateForm, {
+    if (req.body.globalColorMap === 'true') {
+      gifCreateForm.append('global_colormap', 'on');
+    }
+
+    if (req.body.frameStack === 'true') {
+      gifCreateForm.append('nostack', 'on');
+      if (req.body.keepFirst === 'true') {
+        gifCreateForm.append('keep-first', 'on');
+      }
+      if (req.body.skipFirst === 'true') {
+        gifCreateForm.append('skip-first', 'on');
+      }
+    }
+
+    gifCreateForm.append('ajax', 'true');
+
+    // Log the payload of the second request
+    //console.log('Payload for second request:', gifCreateForm);
+
+    const gifCreateResponse = await axios.post(fullNextFormAction + '?ajax=true', gifCreateForm, {
       headers: {
         ...gifCreateForm.getHeaders(),
-        referer: fullNextFormAction,
-        origin: 'https://ezgif.com',
-        'user-agent': 'Mozilla/5.0'
-      },
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
-      timeout: 60000
+        'referer': fullNextFormAction,
+        'origin': 'https://ezgif.com',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+      }
     });
 
     const gifDoc = cheerio.load(gifCreateResponse.data);
     const gifUrl = gifDoc('a.save').attr('href');
-    if (!gifUrl) throw new Error('Failed to extract the GIF URL.');
 
-    const fullGifUrl = `https://ezgif.com${gifUrl}`;
-    const filename = `Timer_${Date.now()}.gif`;
+    if (gifUrl) {
+        const fullGifUrl = `https://ezgif.com${gifUrl}`;
+        const filename = `Timer_${Date.now()}.gif`;
+        
+        const currentTime = new Date().toLocaleString();
+        console.log(`GIF created successfully on ${currentTime}`);
+        console.log('-----------------------------------------------')
+        
+        // Fetch the GIF file
+        const gifResponse = await axios.get(fullGifUrl, { responseType: 'arraybuffer' });
+        
+        // Send the GIF file directly to the client
+        res.setHeader('Content-Type', 'image/gif');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.send(gifResponse.data);
 
-    const gifResponse = await axios.get(fullGifUrl, {
-      responseType: 'arraybuffer',
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
-      timeout: 60000
-    });
-
-    res.setHeader('Content-Type', 'image/gif');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(gifResponse.data);
-  } catch (error) {
-    console.error(`Error for IP ${clientIP}:`, error);
-    res.status(500).json({ error: 'Failed to create GIF', details: error.message });
-  }
+        //console.log(`GIF sent back to IP: ${clientIP}`);
+      } else {
+        throw new Error('Failed to extract the GIF URL.');
+      }
+    } catch (error) {
+      console.error(`Error for IP ${clientIP}:`, error);
+      res.status(500).json({ error: 'Failed to create GIF', details: error.message });
+    }
+  
 });
 
 const PORT = process.env.PORT || 3001;
